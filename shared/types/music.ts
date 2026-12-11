@@ -16,6 +16,7 @@ export interface PluginSummary {
   version?: string
   methods: string[]
   installedAt: string
+  apiCount?: number
 }
 
 export interface SearchResponse {

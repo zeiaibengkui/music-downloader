@@ -1,24 +1,23 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { prunePlugins, readPlugins, savePlugin } from './plugin-store'
+import {
+  prunePlugins,
+  readPlugins,
+  removePluginsByPlatform,
+  savePlugin
+} from './plugin-store'
 import { checkScriptSize, inspectPlugin } from './plugin-runtime'
 import type { PluginCatalogEntry, StoredPlugin } from './musicfree-types'
+import { builtinPlugins } from './builtin-plugins'
+import { ALLOWED_SOURCE_NAMES } from '../../shared/utils/sourceAliases'
 
 export const DEFAULT_SUBSCRIPTION =
   'https://cdn.jsdelivr.net/gh/hebijunge/musicfree-plugins@master/plugins.json'
 export const BACKUP_SUBSCRIPTION =
   'https://fastly.jsdelivr.net/gh/Huibq/keep-alive/Music_Free/myPlugins.json'
-export const ALLOWED_SOURCE_NAMES = [
-  'QQ音乐',
-  '网易云音乐',
-  '酷我音乐',
-  '酷狗音乐',
-  '咪咕音乐',
-  '汽水音乐',
-  'B站',
-  'Apple Music'
-]
+export const MORO_SUBSCRIPTION = 'https://moro.cn.mt/plugins/index.json'
+export const VSAA_SUBSCRIPTION = 'https://api2.vsaa.cn/api/music/index.json'
 const maxTextSize = 6 * 1024 * 1024
 let seedTask: Promise<void> | null = null
 let seedState: 'idle' | 'running' | 'ready' | 'failed' = 'idle'
@@ -135,7 +134,7 @@ export async function installCatalogEntry(entry: PluginCatalogEntry) {
   let lastError: unknown
   for (const candidate of candidates) {
     try {
-      script = await fetchRemoteText(candidate, 180_000)
+      script = await fetchRemoteText(candidate, 60_000)
       scriptUrl = candidate
       break
     } catch (error) {
@@ -174,12 +173,15 @@ async function installAllSources() {
   installProgress.installed = 0
 
   try {
-    const pruned = await prunePlugins(ALLOWED_SOURCE_NAMES)
+    await prunePlugins(ALLOWED_SOURCE_NAMES)
+    await removePluginsByPlatform('netease')
+    for (const plugin of await builtinPlugins()) await savePlugin(plugin)
+    const current = await readPlugins()
     const cached = await readCatalogState()
-    const current = pruned
     if (
       cached &&
       current.length >= cached.installed &&
+      cached.installed >= ALLOWED_SOURCE_NAMES.length &&
       Date.now() - new Date(cached.completedAt).getTime() < 6 * 60 * 60 * 1000
     ) {
       installProgress.installed = current.length
@@ -188,16 +190,23 @@ async function installAllSources() {
       return
     }
 
-    let catalog
-    try {
-      catalog = parseCatalog(await fetchText(DEFAULT_SUBSCRIPTION))
-    } catch {
-      catalog = parseCatalog(await fetchText(BACKUP_SUBSCRIPTION))
-    }
+    const catalogs = await Promise.allSettled([
+      fetchText(DEFAULT_SUBSCRIPTION),
+      fetchText(BACKUP_SUBSCRIPTION),
+      fetchText(MORO_SUBSCRIPTION),
+      fetchText(VSAA_SUBSCRIPTION)
+    ])
+    const entries = catalogs.flatMap(result =>
+      result.status === 'fulfilled'
+        ? parseCatalog(result.value).entries
+        : []
+    )
+    if (!entries.length) throw new Error('所有 MusicFree 订阅均不可用')
 
     const known = new Set(current.map(plugin => plugin.name))
     const allowed = new Set(ALLOWED_SOURCE_NAMES)
-    const missing = catalog.entries.filter(entry =>
+    const uniqueEntries = new Map(entries.map(entry => [entry.name, entry]))
+    const missing = [...uniqueEntries.values()].filter(entry =>
       allowed.has(entry.name) && !known.has(entry.name)
     )
     installProgress.total = missing.length

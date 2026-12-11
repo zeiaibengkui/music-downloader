@@ -1,6 +1,9 @@
 import { getPlugin } from '../../utils/plugin-store'
 import { callPlugin } from '../../utils/plugin-runtime'
 import type { MediaSource } from '../../utils/musicfree-types'
+import { neteaseOuterSource } from '../../utils/netease'
+import { sourceGroupByName } from '../../../shared/utils/sourceAliases'
+import { lxCodeForGroup, resolveLxMediaSource } from '../../utils/lx-resolver'
 
 const forwardHeaders = [
   'content-type',
@@ -27,6 +30,8 @@ export default defineEventHandler(async (event) => {
 
   const plugin = await getPlugin(pluginId)
   if (!plugin) throw createError({ statusCode: 404, statusMessage: '音源不存在' })
+  const groupKey = sourceGroupByName(plugin.name)?.key || ''
+  const lxSource = lxCodeForGroup(groupKey)
 
   let track: Record<string, unknown>
   try {
@@ -35,11 +40,22 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: '曲目参数无效' })
   }
 
-  const source = await callPlugin(
-    plugin,
-    'getMediaSource',
-    [track, String(query.quality || 'standard')]
-  ) as MediaSource
+  let source: MediaSource
+  try {
+    source = await callPlugin(
+      plugin,
+      'getMediaSource',
+      [track, String(query.quality || 'standard')]
+    ) as MediaSource
+  } catch (error) {
+    const fallback = groupKey === 'netemo'
+      ? neteaseOuterSource(track)
+      : lxSource
+        ? await resolveLxMediaSource(track, lxSource, String(query.quality || 'standard'))
+        : null
+    if (!fallback) throw error
+    source = fallback
+  }
   if (!source.url) {
     throw createError({ statusCode: 502, statusMessage: '音源没有返回播放地址' })
   }
@@ -48,11 +64,38 @@ export default defineEventHandler(async (event) => {
   const range = getHeader(event, 'range')
   if (range) headers.set('range', range)
 
-  const upstream = await fetch(source.url, {
+  let upstream = await fetch(source.url, {
     headers,
     redirect: 'follow',
     signal: AbortSignal.timeout(20_000)
   })
+  if (
+    (!upstream.ok && upstream.status !== 206) &&
+    groupKey === 'netemo'
+  ) {
+    const retry = neteaseOuterSource(track)
+    if (retry && retry.url !== source.url) {
+      upstream = await fetch(retry.url, {
+        headers: new Headers(retry.headers || {}),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(20_000)
+      })
+    }
+  }
+  if (!upstream.ok && upstream.status !== 206 && lxSource) {
+    const lxMedia = await resolveLxMediaSource(
+      track,
+      lxSource,
+      String(query.quality || 'standard')
+    )
+    if (lxMedia) {
+      source = lxMedia
+      upstream = await fetch(lxMedia.url, {
+        redirect: 'follow',
+        signal: AbortSignal.timeout(20_000)
+      })
+    }
+  }
   if (!upstream.ok && upstream.status !== 206) {
     throw createError({
       statusCode: 502,

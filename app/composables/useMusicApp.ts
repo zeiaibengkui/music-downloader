@@ -22,7 +22,6 @@ export function useMusicApp() {
     total: 0,
     installed: 0
   }))
-  const view = useState<'search' | 'downloads'>('app-view', () => 'search')
   const currentTrack = useState<Track | null>('current-track', () => null)
   const playRequest = useState('play-request', () => 0)
   const downloadActions = useDownloadActions()
@@ -140,6 +139,21 @@ export function useMusicApp() {
     playRequest.value += 1
   }
 
+  function playRelative(offset: number) {
+    if (!tracks.value.length) return
+    const currentIndex = currentTrack.value
+      ? tracks.value.findIndex(item =>
+        item.id === currentTrack.value?.id &&
+        item.pluginId === currentTrack.value?.pluginId
+      )
+      : -1
+    const target = currentIndex < 0
+      ? 0
+      : (currentIndex + offset + tracks.value.length) % tracks.value.length
+    const track = tracks.value[target]
+    if (track) playTrack(track)
+  }
+
   return {
     plugins,
     activeSourceId,
@@ -154,7 +168,6 @@ export function useMusicApp() {
     sourcesLoading,
     sourcesInstalling,
     installProgress,
-    view,
     quality: downloadActions.quality,
     currentTrack,
     playRequest,
@@ -165,6 +178,8 @@ export function useMusicApp() {
     selectSource,
     runSearch,
     playTrack,
+    previousTrack: () => playRelative(-1),
+    nextTrack: () => playRelative(1),
     downloadTrack: downloadActions.downloadTrack,
     resumePaidDownload: downloadActions.resumePaidDownload,
     clearDownloads: downloadActions.clearDownloads,

@@ -75,3 +75,14 @@ export async function prunePlugins(allowedNames: string[]) {
   writeQueue = job.then(() => undefined, () => undefined)
   return job
 }
+
+export async function removePluginsByPlatform(platform: string) {
+  const job = writeQueue.then(async () => {
+    const plugins = await readFileSafe()
+    const next = plugins.filter(plugin => plugin.platform !== platform)
+    if (next.length !== plugins.length) await writeFileSafe(next)
+  })
+
+  writeQueue = job.then(() => undefined, () => undefined)
+  return job
+}

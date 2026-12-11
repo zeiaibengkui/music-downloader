@@ -26,6 +26,7 @@
   },
   "devDependencies": {
     "@iconify-json/lucide": "^1.2.80",
+    "@nuxt/devtools": "^4.3.0",
     "@types/node": "^26.6.11",
     "typescript": "5.9.3",
     "vue-tsc": "^3.4.1"

@@ -8,6 +8,7 @@ export interface StoredPlugin {
   script: string
   methods: string[]
   installedAt: string
+  builtIn?: boolean
 }
 
 export interface PluginCatalogEntry {

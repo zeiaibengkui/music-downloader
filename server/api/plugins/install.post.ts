@@ -1,4 +1,5 @@
 import { installCatalogEntry } from '../../utils/catalog'
+import { sourceAlias } from '../../../shared/utils/sourceAliases'
 
 export default defineEventHandler(async (event) => {
   const body = await readBody(event)
@@ -14,7 +15,7 @@ export default defineEventHandler(async (event) => {
 
   return {
     id: plugin.id,
-    name: plugin.name,
+    name: sourceAlias(plugin.name),
     platform: plugin.platform,
     version: plugin.version,
     methods: plugin.methods

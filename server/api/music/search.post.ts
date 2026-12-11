@@ -1,17 +1,13 @@
 import { getPlugin, readPlugins } from '../../utils/plugin-store'
 import { callPlugin } from '../../utils/plugin-runtime'
 import type { PluginCallResult, StoredPlugin } from '../../utils/musicfree-types'
-
-const preferredOrder = [
-  'QQ音乐',
-  '酷我音乐',
-  '酷狗音乐',
-  '咪咕音乐',
-  '网易云音乐',
-  '汽水音乐',
-  'B站',
-  '番茄畅听'
-]
+import {
+  SOURCE_GROUPS,
+  sourceGroupByKey,
+  sourceGroupByName
+} from '../../../shared/utils/sourceAliases'
+import type { SourceGroup } from '../../../shared/utils/sourceAliases'
+import { isRecentlyPlayable, probeTrack } from '../../utils/media-probe'
 
 function normalizeTrack(value: Record<string, unknown>, plugin: StoredPlugin) {
   return {
@@ -23,67 +19,110 @@ function normalizeTrack(value: Record<string, unknown>, plugin: StoredPlugin) {
     artwork: value.artwork ? String(value.artwork) : undefined,
     duration: Number(value.duration) || undefined,
     pluginId: plugin.id,
-    pluginName: plugin.name
+    pluginName: sourceGroupByName(plugin.name)?.name || plugin.name
   }
+}
+
+async function searchGroup(
+  group: SourceGroup,
+  plugins: StoredPlugin[],
+  query: string,
+  page: number,
+  type: string
+) {
+  const candidates = plugins.filter(item =>
+    item.methods.includes('search')
+  )
+  if (!candidates.length) throw new Error('没有可用的 API')
+  const healthy = candidates.filter(plugin => isRecentlyPlayable(plugin.id))
+  const racing = healthy.length ? healthy : candidates
+
+  return Promise.any(racing.map(async plugin => {
+    const result = await callPlugin(
+      plugin,
+      'search',
+      [query, page, type]
+    ) as PluginCallResult
+    if (!Array.isArray(result.data)) throw new Error('返回格式无效')
+    const tracks = result.data.filter((item): item is Record<string, unknown> =>
+      Boolean(item && typeof item === 'object')
+    )
+    if (!tracks.length) throw new Error('API 返回空结果')
+
+    let playableIndex = -1
+    for (let index = 0; index < Math.min(3, tracks.length); index += 1) {
+      const track = tracks[index]
+      if (track && await probeTrack(plugin, track, group.key)) {
+        playableIndex = index
+        break
+      }
+    }
+    if (playableIndex < 0) {
+      throw new Error('首个结果无法播放')
+    }
+    const playable = tracks[playableIndex]
+    const ordered = playable
+      ? [playable, ...tracks.filter((_, index) => index !== playableIndex)]
+      : tracks
+    return {
+      plugin,
+      isEnd: result.isEnd !== false,
+      data: ordered
+    }
+  }))
 }
 
 export default defineEventHandler(async (event) => {
   const body = await readBody(event)
-  const pluginId = String(body?.pluginId || '')
+  const requested = String(body?.pluginId || '')
   const query = String(body?.query || '').trim()
   if (!query) {
     throw createError({ statusCode: 400, statusMessage: '请输入搜索关键词' })
   }
 
   const allPlugins = await readPlugins()
-  const plugins = pluginId
-    ? [await getPlugin(pluginId)].filter((item): item is StoredPlugin => Boolean(item))
-    : allPlugins.filter(plugin => plugin.methods.includes('search'))
-  if (!plugins.length) {
-    throw createError({ statusCode: 404, statusMessage: '没有可用的搜索音源' })
+  let groups = SOURCE_GROUPS
+  if (requested.startsWith('group:')) {
+    const group = sourceGroupByKey(requested.slice(6))
+    groups = group ? [group] : []
+  } else if (requested) {
+    const plugin = await getPlugin(requested)
+    const group = plugin ? sourceGroupByName(plugin.name) : undefined
+    groups = group ? [group] : []
+  }
+  if (!groups.length) {
+    throw createError({ statusCode: 404, statusMessage: '音源不存在' })
   }
 
   const page = Math.max(1, Number(body.page) || 1)
   const type = ['music', 'album', 'artist', 'playlist'].includes(body.type)
     ? body.type
     : 'music'
-  const settled = await Promise.allSettled(plugins.map(async plugin => {
-    const result = await callPlugin(plugin, 'search', [query, page, type]) as PluginCallResult
-    if (!Array.isArray(result.data)) throw new Error('返回格式无效')
-    return {
-      plugin,
-      isEnd: result.isEnd !== false,
-      data: result.data.filter((item): item is Record<string, unknown> =>
-        Boolean(item && typeof item === 'object')
-      )
-    }
+  const settled = await Promise.allSettled(groups.map(group => {
+    const plugins = allPlugins.filter(plugin =>
+      group.sources.includes(plugin.name)
+    )
+    return searchGroup(group, plugins, query, page, type)
   }))
 
-  const successful = settled
-    .filter((item): item is PromiseFulfilledResult<{
-      plugin: StoredPlugin
-      isEnd: boolean
-      data: Record<string, unknown>[]
-    }> => item.status === 'fulfilled')
+  const successful = settled.filter((item): item is PromiseFulfilledResult<{
+    plugin: StoredPlugin
+    isEnd: boolean
+    data: Record<string, unknown>[]
+  }> => item.status === 'fulfilled')
   if (!successful.length) {
     throw createError({ statusCode: 502, statusMessage: '全部音源搜索失败，请稍后重试' })
   }
 
-  const groups = successful
-    .map(item => item.value)
-    .sort((a, b) => {
-      const aRank = preferredOrder.indexOf(a.plugin.name)
-      const bRank = preferredOrder.indexOf(b.plugin.name)
-      return (aRank < 0 ? 999 : aRank) - (bRank < 0 ? 999 : bRank)
-    })
+  const results = successful.map(item => item.value)
   const data: ReturnType<typeof normalizeTrack>[] = []
   let index = 0
   while (data.length < 120) {
     let added = false
-    for (const group of groups) {
-      const track = group.data[index]
+    for (const result of results) {
+      const track = result.data[index]
       if (track) {
-        data.push(normalizeTrack(track, group.plugin))
+        data.push(normalizeTrack(track, result.plugin))
         added = true
         if (data.length >= 120) break
       }
@@ -93,7 +132,7 @@ export default defineEventHandler(async (event) => {
   }
 
   return {
-    isEnd: groups.every(item => item.isEnd),
+    isEnd: results.every(item => item.isEnd),
     data,
     sourceErrors: settled.length - successful.length
   }

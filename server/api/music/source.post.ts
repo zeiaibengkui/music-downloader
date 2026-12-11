@@ -5,6 +5,12 @@ import type {
   PluginCallResult,
   StoredPlugin
 } from '../../utils/musicfree-types'
+import {
+  sourceAlias,
+  sourceGroupByName
+} from '../../../shared/utils/sourceAliases'
+import { neteaseOuterSource } from '../../utils/netease'
+import { lxCodeForGroup, resolveLxMediaSource } from '../../utils/lx-resolver'
 
 function encodeTrack(track: Record<string, unknown>) {
   return Buffer.from(JSON.stringify(track)).toString('base64url')
@@ -35,14 +41,21 @@ function normalize(value: unknown) {
 async function findFallback(
   original: Record<string, unknown>,
   excludedId: string,
-  quality: string
+  quality: string,
+  originalPluginName: string
 ) {
+  const originalGroup = sourceGroupByName(originalPluginName)
   const plugins = (await readPlugins())
     .filter(plugin =>
       plugin.id !== excludedId &&
       plugin.methods.includes('search') &&
       plugin.methods.includes('getMediaSource')
     )
+    .sort((a, b) => {
+      const aSame = sourceGroupByName(a.name)?.key === originalGroup?.key
+      const bSame = sourceGroupByName(b.name)?.key === originalGroup?.key
+      return Number(bSame) - Number(aSame)
+    })
   const targetTitle = normalize(original.title)
   const targetArtist = normalize(original.artist)
   const primaryArtist = targetArtist.split(/[,&、]/)[0] || ''
@@ -88,6 +101,8 @@ export default defineEventHandler(async (event) => {
 
   const plugin = await getPlugin(pluginId)
   if (!plugin) throw createError({ statusCode: 404, statusMessage: '音源不存在' })
+  const groupKey = sourceGroupByName(plugin.name)?.key || ''
+  const lxSource = lxCodeForGroup(groupKey)
 
   const quality = String(body.quality || 'standard')
   let resolved: {
@@ -103,14 +118,28 @@ export default defineEventHandler(async (event) => {
       track
     }
   } catch {
-    const fallback = await findFallback(track, pluginId, quality)
-    if (!fallback) {
-      throw createError({
-        statusCode: 502,
-        statusMessage: '全部音源都没有取得可用的下载地址'
-      })
+    const neteaseSource = groupKey === 'netemo'
+      ? neteaseOuterSource(track)
+      : null
+    if (neteaseSource) {
+      resolved = { source: neteaseSource, plugin, track }
+    } else {
+      const fallback = await findFallback(track, pluginId, quality, plugin.name)
+      if (fallback) {
+        resolved = fallback.value
+      } else {
+        const lxMedia = lxSource
+          ? await resolveLxMediaSource(track, lxSource, quality)
+          : null
+        if (!lxMedia) {
+          throw createError({
+            statusCode: 502,
+            statusMessage: '全部音源都没有取得可用的下载地址'
+          })
+        }
+        resolved = { source: lxMedia, plugin, track }
+      }
     }
-    resolved = fallback.value
   }
 
   const protocol = new URL(resolved.source.url).protocol
@@ -126,7 +155,7 @@ export default defineEventHandler(async (event) => {
     requiresProxy:
       Object.keys(resolved.source.headers || {}).length > 0 || protocol !== 'https:',
     maxAge: resolved.source.maxAge,
-    sourceName: resolved.plugin.name,
+    sourceName: sourceAlias(resolved.plugin.name),
     fallback: resolved.plugin.id !== pluginId
   }
 })

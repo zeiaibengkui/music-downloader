@@ -1,0 +1,70 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Nuxt: Dev",
+      "type": "shell",
+      "command": "pnpm",
+      "args": ["dev"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "group": "main"
+      }
+    },
+    {
+      "label": "Nuxt: Build",
+      "type": "shell",
+      "command": "pnpm",
+      "args": ["build"],
+      "problemMatcher": ["$tsc"],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Nuxt: Type Check",
+      "type": "shell",
+      "command": "pnpm",
+      "args": ["exec", "nuxt", "typecheck"],
+      "problemMatcher": ["$tsc"],
+      "group": "test"
+    },
+    {
+      "label": "Nuxt: Preview",
+      "type": "shell",
+      "command": "pnpm",
+      "args": ["preview"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Access: Create Code",
+      "type": "shell",
+      "command": "pnpm",
+      "args": [
+        "access:create",
+        "--note",
+        "${input:accessNote}",
+        "--days",
+        "${input:accessDays}"
+      ],
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "accessNote",
+      "type": "promptString",
+      "description": "Customer note or order number"
+    },
+    {
+      "id": "accessDays",
+      "type": "promptString",
+      "description": "Access-code validity in days",
+      "default": "365"
+    }
+  ]
+}
